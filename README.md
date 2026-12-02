@@ -14,8 +14,8 @@ lane C**) while letting visitors type freely, ask side questions, and change the
 - **Bonus items built:** lane C, FastAPI back end + Streamlit front end, Dockerfile + compose, per-turn
   tracing (latency, tokens, cost; optional Langfuse), evaluation script with pass rate
 
-> Developed and tested with: **OpenAI `gpt-4.1-mini`** + **`text-embedding-3-small`**.
-> Live-LLM eval pass rate: _see [Evaluation](#evaluation)_.
+> Target provider/model: **OpenAI `gpt-4.1-mini`** + **`text-embedding-3-small`** (the defaults).
+> Live-LLM eval results: _see [Evaluation](#evaluation)_.
 
 ---
 
@@ -257,7 +257,7 @@ visitors. It then reports a pass rate and writes `evals/results.json`.
 | Mode | Pass rate |
 |---|---|
 | Offline fallback (`--offline`) | 20/20 |
-| OpenAI `gpt-4.1-mini` | _to be filled in after the live run_ |
+| OpenAI `gpt-4.1-mini` | _pending: live run in progress_ |
 
 ## Tests
 
