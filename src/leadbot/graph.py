@@ -1,0 +1,177 @@
+"""LangGraph wiring: one graph run per visitor message.
+
+    START -> understand -> (answer_side_question) -> advance_flow -> END
+
+- understand            LLM (or fallback) NLU -> TurnAnalysis
+- answer_side_question  only if the visitor asked something / went off topic:
+                        tool-calling answerer over faq.csv (RAG) + properties
+- advance_flow          deterministic flowchart controller (flow.py)
+
+State (the `Lead` plus the transcript) is persisted per `thread_id` by the
+checkpointer, which is what lets the flow resume exactly where it was after a
+side question, and across process restarts if a persistent saver is used.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Annotated, TypedDict
+
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+
+from .answers import MANIPULATION, OFF_TOPIC, Answerer, FallbackAnswerer, KnowledgeTools, LLMAnswerer
+from .config import Settings, load_settings
+from .data import property_store, seller_coverage
+from .flow import GREETING, FlowContext, advance, render
+from .llm import build_chat_model, build_embeddings
+from .nlu import NLU, HeuristicNLU, LLMNLU
+from .rag import FaqIndex
+from .state import Lead, TurnAnalysis
+
+log = logging.getLogger("leadbot")
+
+
+class ChatState(TypedDict, total=False):
+    messages: Annotated[list[AnyMessage], add_messages]
+    lead: dict
+    analysis: dict
+    preface: list[str]
+    degraded: bool
+
+
+class JsonlHandoff:
+    """Hands a qualified lead to the sales team. Here: append to a JSONL file (a CRM/webhook in production)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def __call__(self, lead: Lead) -> None:
+        record = {
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **lead.model_dump(mode="json", include={
+                "name", "intent", "category", "budget", "postcode", "property_id", "matches", "phone", "email"}),
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+
+
+class LeadBot:
+    def __init__(
+        self,
+        nlu: NLU,
+        answerer: Answerer,
+        ctx: FlowContext,
+        fallback_nlu: NLU | None = None,
+        fallback_answerer: Answerer | None = None,
+        checkpointer=None,
+    ) -> None:
+        self.nlu, self.answerer, self.ctx = nlu, answerer, ctx
+        self.fallback_nlu = fallback_nlu or nlu
+        self.fallback_answerer = fallback_answerer or answerer
+        self.last_trace: dict = {}
+        self.graph = self._build(checkpointer or InMemorySaver())
+
+    # ------------------------------------------------------------------ graph nodes
+    def _understand(self, state: ChatState) -> ChatState:
+        lead = Lead.model_validate(state.get("lead") or {})
+        text = state["messages"][-1].content
+        last_bot = next((m.content for m in reversed(state["messages"][:-1]) if isinstance(m, AIMessage)), GREETING)
+        t0 = time.perf_counter()
+        try:
+            analysis = self.nlu.analyse(text, lead, last_bot)
+            degraded = False
+        except Exception as exc:  # provider down, rate limited after retries, bad output...
+            log.warning("NLU failed, using fallback: %s", exc)
+            analysis, degraded = self.fallback_nlu.analyse(text, lead, last_bot), True
+        self.last_trace["nlu_ms"] = round((time.perf_counter() - t0) * 1000)
+        return {"analysis": analysis.model_dump(), "degraded": degraded, "preface": []}
+
+    def _needs_answer(self, state: ChatState) -> str:
+        a = state["analysis"]
+        return "answer" if (a.get("question") or a.get("off_topic") or a.get("manipulation")) else "flow"
+
+    def _answer(self, state: ChatState) -> ChatState:
+        a = TurnAnalysis.model_validate(state["analysis"])
+        lead = Lead.model_validate(state.get("lead") or {})
+        if a.manipulation:
+            return {"preface": [MANIPULATION]}
+        if a.off_topic and not a.question:
+            return {"preface": [OFF_TOPIC]}
+        t0 = time.perf_counter()
+        try:
+            text = self.answerer.answer(a.question, a.question_type, lead)
+        except Exception as exc:
+            log.warning("Answerer failed, using fallback: %s", exc)
+            text = self.fallback_answerer.answer(a.question, a.question_type, lead)
+        self.last_trace["answer_ms"] = round((time.perf_counter() - t0) * 1000)
+        return {"preface": [text]}
+
+    def _flow(self, state: ChatState) -> ChatState:
+        lead = Lead.model_validate(state.get("lead") or {})
+        a = TurnAnalysis.model_validate(state["analysis"])
+        text = state["messages"][-1].content
+        parts = advance(lead, a, text, self.ctx, preface=state.get("preface") or [])
+        return {"lead": lead.model_dump(mode="json"), "messages": [AIMessage(render(parts))]}
+
+    def _build(self, checkpointer):
+        g = StateGraph(ChatState)
+        g.add_node("understand", self._understand)
+        g.add_node("answer_side_question", self._answer)
+        g.add_node("advance_flow", self._flow)
+        g.add_edge(START, "understand")
+        g.add_conditional_edges("understand", self._needs_answer,
+                                {"answer": "answer_side_question", "flow": "advance_flow"})
+        g.add_edge("answer_side_question", "advance_flow")
+        g.add_edge("advance_flow", END)
+        return g.compile(checkpointer=checkpointer)
+
+    # ------------------------------------------------------------------ public API
+    def _config(self, thread_id: str) -> dict:
+        return {"configurable": {"thread_id": thread_id}}
+
+    def start(self, thread_id: str) -> str:
+        self.graph.update_state(self._config(thread_id),
+                                {"messages": [AIMessage(GREETING)], "lead": Lead().model_dump(mode="json")},
+                                as_node="advance_flow")
+        return GREETING
+
+    def reply(self, thread_id: str, text: str) -> str:
+        self.last_trace = {}
+        t0 = time.perf_counter()
+        out = self.graph.invoke({"messages": [HumanMessage(text)]}, self._config(thread_id))
+        self.last_trace.update(total_ms=round((time.perf_counter() - t0) * 1000),
+                               degraded=out.get("degraded", False), analysis=out.get("analysis"))
+        return out["messages"][-1].content
+
+    def lead(self, thread_id: str) -> Lead:
+        values = self.graph.get_state(self._config(thread_id)).values
+        return Lead.model_validate(values.get("lead") or {})
+
+
+def build_bot(settings: Settings | None = None, offline: bool = False, handoff=None, checkpointer=None) -> LeadBot:
+    """Assemble the bot from environment settings (or fully offline)."""
+    s = settings or load_settings()
+    store, coverage = property_store(), seller_coverage()
+    emb_settings = s if not offline else None
+    if emb_settings is None:
+        from .llm import HashingEmbeddings
+        embeddings, key = HashingEmbeddings(), "hashing"
+    else:
+        embeddings, key = build_embeddings(s), f"{s.embedding_provider}_{s.embedding_model}"
+    tools = KnowledgeTools(store, FaqIndex(embeddings, cache_key=key))
+    ctx = FlowContext(store, coverage, handoff or JsonlHandoff(s.leads_file))
+
+    heuristic, fallback = HeuristicNLU(store), FallbackAnswerer(tools)
+    llm = None if (offline or s.offline) else build_chat_model(s)
+    if llm is None:
+        return LeadBot(heuristic, fallback, ctx, checkpointer=checkpointer)
+    return LeadBot(LLMNLU(llm), LLMAnswerer(llm, tools), ctx,
+                   fallback_nlu=heuristic, fallback_answerer=fallback, checkpointer=checkpointer)

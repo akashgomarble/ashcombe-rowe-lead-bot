@@ -151,3 +151,11 @@ def test_closing_messages_include_office_number():
     for code in ("M1", "M2", "M3"):
         msg = closing_message(code)
         assert "020 7946 0100" in msg and "Goodbye" in msg
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("one and a half million", 1_500_000), ("half a million", 500_000),
+    ("two million", 2_000_000), ("nine hundred thousand", 900_000), ("about a million", 1_000_000),
+])
+def test_parse_budget_words(text, expected):
+    assert parse_budget(text) == expected

@@ -38,7 +38,7 @@ def parse_budget(text: str) -> int | None:
     """
     if not text:
         return None
-    cleaned = text.replace("£", " ").replace("GBP", " ").replace("gbp", " ")
+    cleaned = _words_to_digits(text.lower()).replace("£", " ").replace("gbp", " ")
     values: list[int] = []
     for m in _BUDGET_RE.finditer(cleaned):
         raw, unit = m.group("num"), (m.group("unit") or "").lower()
@@ -54,6 +54,25 @@ def parse_budget(text: str) -> int | None:
     if realistic:
         return max(realistic)
     return None
+
+
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+    "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_NW = "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True))
+
+
+def _words_to_digits(text: str) -> str:
+    """'one and a half million' -> '1.5 million', 'half a million' -> '0.5 million',
+    'nine hundred thousand' -> '900 thousand', 'a million' -> '1 million'."""
+    text = re.sub(r"\bhalf (a|one) (million|mil|m)\b", r"0.5 \2", text)
+    text = re.sub(rf"\b({_NW}) and a half\b", lambda m: f"{_NUMBER_WORDS[m.group(1)]}.5", text)
+    text = re.sub(rf"\b({_NW}) hundred\b", lambda m: f"{_NUMBER_WORDS[m.group(1)] * 100}", text)
+    text = re.sub(rf"\b({_NW})\b", lambda m: str(_NUMBER_WORDS[m.group(1)]), text)
+    text = re.sub(r"\ba (million|mil)\b", r"1 \1", text)
+    return text
 
 
 def format_gbp(amount: int) -> str:

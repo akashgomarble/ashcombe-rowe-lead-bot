@@ -31,3 +31,6 @@ packages = ["src/leadbot"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[project.scripts]
+leadbot = "leadbot.cli:main"

@@ -4,3 +4,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .faiss_cache/
+leads.jsonl
+evals/results.json
+.DS_Store
