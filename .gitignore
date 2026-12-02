@@ -7,3 +7,4 @@ __pycache__/
 leads.jsonl
 evals/results.json
 .DS_Store
+traces.jsonl

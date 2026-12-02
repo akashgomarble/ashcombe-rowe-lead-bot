@@ -34,6 +34,7 @@ from .llm import build_chat_model, build_embeddings
 from .nlu import NLU, HeuristicNLU, LLMNLU
 from .rag import FaqIndex
 from .state import Lead, TurnAnalysis
+from .tracing import TurnTracer, summarise_usage
 
 log = logging.getLogger("leadbot")
 
@@ -44,6 +45,7 @@ class ChatState(TypedDict, total=False):
     analysis: dict
     preface: list[str]
     degraded: bool
+    timings: dict
 
 
 class JsonlHandoff:
@@ -77,6 +79,7 @@ class LeadBot:
         self.fallback_nlu = fallback_nlu or nlu
         self.fallback_answerer = fallback_answerer or answerer
         self.last_trace: dict = {}
+        self.tracer = TurnTracer()
         self.graph = self._build(checkpointer or InMemorySaver())
 
     # ------------------------------------------------------------------ graph nodes
@@ -91,8 +94,8 @@ class LeadBot:
         except Exception as exc:  # provider down, rate limited after retries, bad output...
             log.warning("NLU failed, using fallback: %s", exc)
             analysis, degraded = self.fallback_nlu.analyse(text, lead, last_bot), True
-        self.last_trace["nlu_ms"] = round((time.perf_counter() - t0) * 1000)
-        return {"analysis": analysis.model_dump(), "degraded": degraded, "preface": []}
+        timings = {"nlu_ms": round((time.perf_counter() - t0) * 1000)}
+        return {"analysis": analysis.model_dump(), "degraded": degraded, "preface": [], "timings": timings}
 
     def _needs_answer(self, state: ChatState) -> str:
         a = state["analysis"]
@@ -111,8 +114,9 @@ class LeadBot:
         except Exception as exc:
             log.warning("Answerer failed, using fallback: %s", exc)
             text = self.fallback_answerer.answer(a.question, a.question_type, lead)
-        self.last_trace["answer_ms"] = round((time.perf_counter() - t0) * 1000)
-        return {"preface": [text]}
+            return {"preface": [text], "degraded": True}
+        timings = {**(state.get("timings") or {}), "answer_ms": round((time.perf_counter() - t0) * 1000)}
+        return {"preface": [text], "timings": timings}
 
     def _flow(self, state: ChatState) -> ChatState:
         lead = Lead.model_validate(state.get("lead") or {})
@@ -144,12 +148,31 @@ class LeadBot:
         return GREETING
 
     def reply(self, thread_id: str, text: str) -> str:
-        self.last_trace = {}
+        """Send one visitor message; returns the bot's reply (trace kept in last_trace)."""
+        reply, self.last_trace = self.turn(thread_id, text)
+        return reply
+
+    def turn(self, thread_id: str, text: str) -> tuple[str, dict]:
+        """Thread-safe variant for servers: returns (reply, trace)."""
+        callbacks, usage = self.tracer.callbacks()
+        config = {**self._config(thread_id), "callbacks": callbacks,
+                  "metadata": {"langfuse_session_id": thread_id}, "run_name": "leadbot_turn"}
         t0 = time.perf_counter()
-        out = self.graph.invoke({"messages": [HumanMessage(text)]}, self._config(thread_id))
-        self.last_trace.update(total_ms=round((time.perf_counter() - t0) * 1000),
-                               degraded=out.get("degraded", False), analysis=out.get("analysis"))
-        return out["messages"][-1].content
+        out = self.graph.invoke({"messages": [HumanMessage(text)]}, config)
+        lead = out.get("lead") or {}
+        trace = {
+            "thread_id": thread_id, "step": lead.get("step"),
+            "total_ms": round((time.perf_counter() - t0) * 1000), **(out.get("timings") or {}),
+            "degraded": out.get("degraded", False), **summarise_usage(usage.usage_metadata),
+            "analysis": out.get("analysis"),
+        }
+        self.tracer.record(trace)
+        return out["messages"][-1].content, trace
+
+    def transcript(self, thread_id: str) -> list[dict]:
+        values = self.graph.get_state(self._config(thread_id)).values
+        return [{"role": "bot" if isinstance(m, AIMessage) else "visitor", "text": m.content}
+                for m in values.get("messages", [])]
 
     def lead(self, thread_id: str) -> Lead:
         values = self.graph.get_state(self._config(thread_id)).values
