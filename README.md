@@ -1,5 +1,7 @@
 # Ashcombe & Rowe Estates: lead-qualification chatbot
 
+[![CI](https://github.com/akashgomarble/ashcombe-rowe-lead-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/akashgomarble/ashcombe-rowe-lead-bot/actions/workflows/ci.yml)
+
 An AI-agent chatbot that talks to website visitors, qualifies them as buyer or
 seller leads against the agency's data, and hands qualified leads to the sales
 team. It follows `flowchart.png` step by step (lanes A–E, **including the optional

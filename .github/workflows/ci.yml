@@ -1,0 +1,15 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --extra web
+      - name: Tests (offline, no API key)
+        run: uv run pytest -q
+      - name: Evaluation (offline fallback)
+        run: uv run python evals/run_eval.py --offline
