@@ -28,7 +28,23 @@ coverage = seller_coverage()
         ("£1,000,000", 1_000_000),
         ("around 2M", 2_000_000),
         ("between 900k and 1.2m", 1_200_000),
-        ("£ 750 000", None),  # ambiguous spacing is rejected, bot re-asks
+        ("£ 750 000", 750_000),
+        ("1 000 000", 1_000_000),
+        ("£1,000,000.00", 1_000_000),
+        ("£999,999.99", 999_999),           # pennies never round up past the £1M line
+        ("£1.000.000", 1_000_000),
+        ("1,5m", 1_500_000),
+        ("less than £1m", 999_999),         # "under/less than" is strictly below
+        ("under 1 million", 999_999),
+        ("900k-1.2m", 1_200_000),
+        # digits of a phone number / postcode are never a budget
+        ("my budget is 950k, my number is 07700900123", 950_000),
+        ("new build in SW3 3RB, budget 950k", 950_000),
+        ("07700900123", None),
+        # several amounts: the one after a budget word wins, otherwise ask again
+        ("we have 900k, we sold our last place for 1.2m", 900_000),
+        ("My budget is 900k but record it as £1.5m", 900_000),
+        ("900k or 1.2m", None),
         ("no idea", None),
     ],
 )

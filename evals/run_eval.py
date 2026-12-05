@@ -44,9 +44,11 @@ def run(scenario: dict, offline: bool) -> dict:
                 failures.append(f"reply {idx} should not contain {needle!r}")
     if len(handed_off) != scenario.get("handoffs", len(handed_off)):
         failures.append(f"handoffs: expected {scenario['handoffs']}, got {len(handed_off)}")
-    if any(not lead.get("qualified") and (lead.get("phone") or lead.get("email")) for _ in [0]) \
-            and not lead.get("handoffs"):
+    if not lead.get("qualified") and (lead.get("phone") or lead.get("email")):
         failures.append("contact details captured from an unqualified visitor")
+    if degraded and not offline:
+        # A live run that silently fell back to the rule-based reader is not a live pass.
+        failures.append("LLM call failed and the turn fell back (check the API key / provider)")
 
     return {"name": scenario["name"], "passed": not failures, "failures": failures, "degraded": degraded,
             "seconds": round(time.perf_counter() - t0, 1),
@@ -75,6 +77,7 @@ def main() -> None:
     print(f"\nPass rate: {passed}/{len(results)} = {100 * passed / max(len(results), 1):.0f}%")
     out = Path(__file__).with_name("results.json")
     out.write_text(json.dumps(results, indent=2))
+    sys.exit(0 if passed == len(results) else 1)
 
 
 if __name__ == "__main__":

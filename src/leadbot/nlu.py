@@ -45,7 +45,8 @@ visitor's own details. A figure or postcode inside a question is not one: "What 
 £500k sale?" has no budget_text, and "Is your head office at W1K 2PX?" has no postcode_text.
 - Use the bot's pending question to read short answers: "Sam" after "Can I get your name?" is a name; "yes" or \
 "no" answers the pending yes/no question; "1.2m" after "What is your budget?" is a budget.
-- intent: set "buy" or "sell" when the visitor says they want to buy or sell a home (including switching).
+- intent: set "buy" or "sell" when the visitor says they want to buy or sell a home (including switching). \
+Selling or buying something mentioned in passing is not intent: "1.5m once we sell our flat" is only a budget.
 - category: "new_build" (new build, newly built, off-plan, brand new) or "resale" (resale, second-hand, \
 previously owned, existing home) when the visitor says which kind of home they want.
 - property_reference: only when the visitor identifies one particular listing they want to buy, by name, \

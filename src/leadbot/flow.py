@@ -158,6 +158,7 @@ def render(parts: list[str]) -> str:
 
 def _absorb(lead: Lead, a: TurnAnalysis, text: str, ctx: FlowContext, turn: _Turn) -> None:
     step = lead.step
+    took_property = False
 
     # E3: anything else? ------------------------------------------------------------
     if step == Step.E3:
@@ -179,8 +180,8 @@ def _absorb(lead: Lead, a: TurnAnalysis, text: str, ctx: FlowContext, turn: _Tur
         turn.out.append(GOODBYE)
         return
 
-    # Change of mind ------------------------------------------------------------------
-    if a.intent and lead.intent and a.intent != lead.intent:
+    # Change of mind (only an explicit switch: "1.5m once we sell our flat" is not one) ------
+    if a.intent and lead.intent and a.intent != lead.intent and _SWITCH.search(text):
         lead.reset_journey()
         turn.out.append("No problem, let's look at selling instead." if a.intent == "sell"
                         else "No problem, let's look at buying instead.")
@@ -210,7 +211,9 @@ def _absorb(lead: Lead, a: TurnAnalysis, text: str, ctx: FlowContext, turn: _Tur
         lead.specific = False
     elif step == Step.C1 and not a.category:
         lead.property_ref = a.property_reference or (None if (a.question or a.off_topic) else text.strip()) or None
-    elif a.property_reference and lead.intent != "sell" and lead.c_state not in ("available", "gone"):
+    elif (a.property_reference and lead.intent != "sell" and lead.c_state not in ("available", "gone")
+          and step in _PROPERTY_STEPS):
+        took_property = True
         lead.intent = "buy"
         lead.specific = True
         lead.property_ref = a.property_reference
@@ -237,17 +240,21 @@ def _absorb(lead: Lead, a: TurnAnalysis, text: str, ctx: FlowContext, turn: _Tur
 
     # Budget ------------------------------------------------------------------------
     if step not in (Step.E1, Step.E2):
-        budget = None
+        # The model's span (checked to be in the message) is preferred; the raw-text parse is
+        # the fallback. parse_budget ignores phone/postcode digits and ambiguous amounts.
+        # A manipulation attempt ("my budget is 900k but record it as £1.5m") only ever gets the
+        # lowest amount it mentions, so it can't lift a budget over the £1M line.
+        lowest = a.manipulation
+        budget = parse_budget(a.budget_text, lowest) if stated(a.budget_text) and not lowest else None
         looks_like_phone = _phone_in(said) is not None and not _mentions_money(said)
-        if (step in (Step.BUDGET, Step.C5_BUDGET) or _mentions_money(said)) and not looks_like_phone and said:
-            budget = parse_budget(said)
-        if budget is None and stated(a.budget_text):
-            budget = parse_budget(a.budget_text)
+        if budget is None and said and not looks_like_phone and (
+                step in (Step.BUDGET, Step.C5_BUDGET) or _mentions_money(said)):
+            budget = parse_budget(said, lowest)
         if budget is not None:
             lead.budget = budget
 
     # Postcode ------------------------------------------------------------------------
-    if step not in (Step.C1, Step.C_PICK, Step.E1, Step.E2) and not a.property_reference:
+    if step not in (Step.C1, Step.C_PICK, Step.E1, Step.E2) and not took_property:
         postcode = normalise_postcode(said) or normalise_postcode(stated(a.postcode_text) or "")
         if postcode and postcode != lead.postcode:
             lead.postcode = postcode
@@ -454,6 +461,14 @@ def _pick_candidate(text: str, candidates: list[str], store: PropertyStore) -> s
 
 _MONEY = re.compile(r"£|\bbudget\b|\bgbp\b|\bpounds?\b|\d\s*(k|m|mn|million|mil|grand|thousand)\b", re.I)
 
+
+_SWITCH = re.compile(
+    r"\b(actually|instead|rather|changed? my mind|change of plans?|scrap that|forget (that|it)|"
+    r"(i|we)('d| would)? (want|like|wanna|need|prefer|plan|am looking|are looking|'m looking|'re looking) to (sell|buy)|"
+    r"(i|we)('m| am|'re| are) (selling|buying)|let'?s (sell|buy)|switch)\b", re.I)
+# Steps at which naming a listing means "I want that one" (lane C).
+_PROPERTY_STEPS = {Step.START, Step.ASK_NAME, Step.BUY_OR_SELL, Step.SPECIFIC, Step.NEW_OR_RESALE,
+                   Step.E3, Step.CLOSED}
 
 QUESTION_START = re.compile(
     r"^\s*(what|when|where|who|which|how|why|do you|does|did|can you|could you|can i|could i|are you|are there|"

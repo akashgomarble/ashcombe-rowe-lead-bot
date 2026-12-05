@@ -13,7 +13,7 @@ import re
 
 _BUDGET_RE = re.compile(
     r"""
-    (?P<num>\d+(?:[.,]\d+)*)            # 1.5 | 1,200,000 | 950
+    (?P<num>\d+(?:[.,]\d+)*)            # 1.5 | 1,200,000 | 1,000,000.00 | 1.000.000 | 950
     \s*
     (?P<unit>m|mil|mill|million|mn|k|thousand|grand|bn|billion)?\b
     """,
@@ -27,32 +27,77 @@ _MULTIPLIERS = {
     "bn": 1_000_000_000, "billion": 1_000_000_000,
 }
 
+# Spans that contain digits but are never an amount.
+_NOT_MONEY = [
+    re.compile(r"[\w.%+'-]+@[\w.-]+\.[a-z]{2,}", re.I),                    # email
+    re.compile(r"\b[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}\b", re.I),            # postcode
+    re.compile(r"(?<![\d£])(?:\+|00)?\d[\d\s().-]{8,}\d(?![\d.,]*\s*(?:k|m|mn|million|bn|thousand)\b)", re.I),  # phone
+]
+# Words that point at the visitor's budget: "my budget is 950k", "we can afford 1.2m".
+_CUE = re.compile(r"\b(budget|afford|spend|spending|up to|max(?:imum)?|have|got|looking at|around|about)\b", re.I)
+_RANGE = re.compile(r"\b(between|from)\b.*\b(and|to)\b|\d\s*(?:k|m|mn|million)?\s*(?:-|–|to)\s*£?\d", re.I)
+_STRICTLY_UNDER = re.compile(r"\b(under|less than|below|lower than|not quite)\s*(a\s+)?£?\s*$", re.I)
 
-def parse_budget(text: str) -> int | None:
+
+def _amount(raw: str, unit: str) -> int | None:
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", raw):          # 1,200,000 / 1,000,000.00
+        number = float(raw.replace(",", ""))
+    elif re.fullmatch(r"\d{1,3}(\.\d{3}){2,}", raw):             # 1.000.000 (continental)
+        number = float(raw.replace(".", ""))
+    elif re.fullmatch(r"\d+([.,]\d+)?", raw):                    # 1.5 / 1,5 / 950
+        number = float(raw.replace(",", "."))
+    else:
+        return None
+    # Truncate pennies: £999,999.99 is below £1M and must stay below it.
+    return int(round(number * _MULTIPLIERS.get(unit, 1), 2))
+
+
+def parse_budget(text: str, lowest: bool = False) -> int | None:
     """Parse a free-text budget into whole pounds.
 
-    Handles "£1.5m", "1,200,000", "1.2 million", "950k", "£ 2,000,000", "up to 1.1M".
-    If a range is given ("between 900k and 1.2m") the *upper* bound is used, because
-    the budget is the most the visitor is willing to spend.
+    Handles "£1.5m", "1,200,000", "£1,000,000.00", "1 000 000", "1.2 million", "950k",
+    "up to 1.1M", "one and a half million".
+    - Phone numbers, postcodes and emails are removed first, so their digits never
+      become a budget.
+    - A range ("between 900k and 1.2m") gives the upper bound: the most the visitor
+      will spend.
+    - "under £1m" / "less than 1m" means strictly below the amount (£999,999).
+    - Several unrelated amounts ("we have 900k, we sold our flat for 1.2m"): the one
+      after a budget word ("have", "budget", "afford"...) wins; with no such word
+      the message is ambiguous and None is returned, so the bot asks again.
+    - lowest=True (used when the visitor tries to manipulate the bot) takes the smallest
+      amount mentioned, so an injected figure can never raise a budget.
     Returns None when no amount can be found.
     """
     if not text:
         return None
-    cleaned = _words_to_digits(text.lower()).replace("£", " ").replace("gbp", " ")
-    values: list[int] = []
+    cleaned = _words_to_digits(text.lower())
+    for pattern in _NOT_MONEY:
+        cleaned = pattern.sub(" ", cleaned)
+    cleaned = cleaned.replace("£", " £").replace("gbp", " ")
+    cleaned = re.sub(r"\b\d{1,3}(?: \d{3})+\b", lambda m: m.group(0).replace(" ", ""), cleaned)  # "1 000 000"
+    found: list[tuple[int, int]] = []                                   # (position, amount)
     for m in _BUDGET_RE.finditer(cleaned):
-        raw, unit = m.group("num"), (m.group("unit") or "").lower()
-        # "1,200,000" -> thousands separators; "1.5" -> decimal.
-        if re.fullmatch(r"\d{1,3}(,\d{3})+", raw):
-            number = float(raw.replace(",", ""))
-        else:
-            number = float(raw.replace(",", "."))
-        number *= _MULTIPLIERS.get(unit, 1)
-        values.append(int(round(number)))
-    # Ignore tiny stray numbers like "2" in "2 bed" when a realistic amount exists.
-    realistic = [v for v in values if v >= 10_000]
-    if realistic:
-        return max(realistic)
+        value = _amount(m.group("num"), (m.group("unit") or "").lower())
+        if value is None or value < 10_000:          # skip stray small numbers ("2 bed")
+            continue
+        if _STRICTLY_UNDER.search(cleaned[: m.start()]):
+            value -= 1
+        found.append((m.start(), value))
+    if not found:
+        return None
+    amounts = {v for _, v in found}
+    if lowest:
+        return min(amounts)
+    if len(amounts) == 1:
+        return found[0][1]
+    if _RANGE.search(cleaned):
+        return max(amounts)
+    cues = [c.end() for c in _CUE.finditer(cleaned)]
+    for cue in reversed(cues):                       # the amount right after the last budget word
+        after = [v for pos, v in found if pos >= cue]
+        if after:
+            return after[0]
     return None
 
 

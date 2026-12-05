@@ -13,3 +13,19 @@ jobs:
         run: uv run pytest -q
       - name: Evaluation (offline fallback)
         run: uv run python evals/run_eval.py --offline
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t leadbot .
+      - name: Smoke test (API up, offline mode, a seller conversation)
+        run: |
+          docker run -d --name bot -p 8000:8000 -e LLM_PROVIDER=offline -e EMBEDDING_PROVIDER=hashing leadbot
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          docker exec bot python -c "import langchain_google_genai, langchain_groq"
+          SID=$(curl -sf -X POST localhost:8000/sessions | python -c "import sys,json; print(json.load(sys.stdin)['session_id'])")
+          for t in "I want to sell" "Bob" "GU1 3AD"; do
+            curl -sf -X POST localhost:8000/sessions/$SID/messages -H 'Content-Type: application/json' -d "{\"text\": \"$t\"}" > out.json
+          done
+          python -c "import json; r=json.load(open('out.json')); print(r['reply']); assert r['qualified'] and r['step']=='e1_phone'"

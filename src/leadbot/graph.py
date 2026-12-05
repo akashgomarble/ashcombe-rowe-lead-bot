@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, TypedDict
@@ -26,10 +28,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
-from .answers import MANIPULATION, OFF_TOPIC, Answerer, FallbackAnswerer, KnowledgeTools, LLMAnswerer
+from .answers import MANIPULATION, NOT_IN_DATA, OFF_TOPIC, Answerer, FallbackAnswerer, KnowledgeTools, LLMAnswerer
 from .config import Settings, load_settings
 from .data import property_store, seller_coverage
-from .flow import GREETING, FlowContext, advance, render
+from .flow import GREETING, PROMPTS, FlowContext, advance, render
 from .llm import build_chat_model, build_embeddings
 from .nlu import NLU, HeuristicNLU, LLMNLU
 from .rag import FaqIndex
@@ -80,6 +82,7 @@ class LeadBot:
         self.fallback_answerer = fallback_answerer or answerer
         self.last_trace: dict = {}
         self.tracer = TurnTracer()
+        self._locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)  # one turn at a time per chat
         self.graph = self._build(checkpointer or InMemorySaver())
 
     # ------------------------------------------------------------------ graph nodes
@@ -113,7 +116,11 @@ class LeadBot:
             text = self.answerer.answer(a.question, a.question_type, lead)
         except Exception as exc:
             log.warning("Answerer failed, using fallback: %s", exc)
-            text = self.fallback_answerer.answer(a.question, a.question_type, lead)
+            try:
+                text = self.fallback_answerer.answer(a.question, a.question_type, lead)
+            except Exception as exc2:   # e.g. the embedding provider is down too
+                log.warning("Fallback answerer failed: %s", exc2)
+                text = NOT_IN_DATA
             return {"preface": [text], "degraded": True}
         timings = {**(state.get("timings") or {}), "answer_ms": round((time.perf_counter() - t0) * 1000)}
         return {"preface": [text], "timings": timings}
@@ -122,7 +129,14 @@ class LeadBot:
         lead = Lead.model_validate(state.get("lead") or {})
         a = TurnAnalysis.model_validate(state["analysis"])
         text = state["messages"][-1].content
-        parts = advance(lead, a, text, self.ctx, preface=state.get("preface") or [])
+        try:
+            parts = advance(lead, a, text, self.ctx, preface=state.get("preface") or [])
+        except Exception:   # never 500 / crash on one odd message: keep the state, ask again
+            log.exception("advance_flow failed; keeping the previous state")
+            pending = Lead.model_validate(state.get("lead") or {})
+            again = PROMPTS.get(pending.step)
+            sorry = "Sorry, I didn't quite catch that. Could you say it another way?"
+            return {"messages": [AIMessage(f"{sorry} {again}" if again else sorry)], "degraded": True}
         return {"lead": lead.model_dump(mode="json"), "messages": [AIMessage(render(parts))]}
 
     def _build(self, checkpointer):
@@ -153,7 +167,12 @@ class LeadBot:
         return reply
 
     def turn(self, thread_id: str, text: str) -> tuple[str, dict]:
-        """Thread-safe variant for servers: returns (reply, trace)."""
+        """Thread-safe variant for servers: returns (reply, trace). Turns of the same chat are
+        serialised (a per-thread lock), so two messages sent at once can't overwrite each other."""
+        with self._locks[thread_id]:
+            return self._turn(thread_id, text)
+
+    def _turn(self, thread_id: str, text: str) -> tuple[str, dict]:
         callbacks, usage = self.tracer.callbacks()
         config = {**self._config(thread_id), "callbacks": callbacks,
                   "metadata": {"langfuse_session_id": thread_id}, "run_name": "leadbot_turn"}
