@@ -179,17 +179,23 @@ class LeadBot:
         return Lead.model_validate(values.get("lead") or {})
 
 
+def _faq_index(s: Settings, offline: bool) -> FaqIndex:
+    """FAQ index on the configured embeddings; hashing embeddings if offline or the provider fails
+    (bad/expired key, outage), so a broken embedding setup degrades retrieval instead of crashing."""
+    from .llm import HashingEmbeddings
+    if not offline:
+        try:
+            return FaqIndex(build_embeddings(s), cache_key=f"{s.embedding_provider}_{s.embedding_model}")
+        except Exception as exc:
+            log.warning("Embedding provider failed (%s); using offline hashing embeddings for the FAQ.", exc)
+    return FaqIndex(HashingEmbeddings(), cache_key="hashing")
+
+
 def build_bot(settings: Settings | None = None, offline: bool = False, handoff=None, checkpointer=None) -> LeadBot:
     """Assemble the bot from environment settings (or fully offline)."""
     s = settings or load_settings()
     store, coverage = property_store(), seller_coverage()
-    emb_settings = s if not offline else None
-    if emb_settings is None:
-        from .llm import HashingEmbeddings
-        embeddings, key = HashingEmbeddings(), "hashing"
-    else:
-        embeddings, key = build_embeddings(s), f"{s.embedding_provider}_{s.embedding_model}"
-    tools = KnowledgeTools(store, FaqIndex(embeddings, cache_key=key))
+    tools = KnowledgeTools(store, _faq_index(s, offline))
     ctx = FlowContext(store, coverage, handoff or JsonlHandoff(s.leads_file))
 
     heuristic, fallback = HeuristicNLU(store), FallbackAnswerer(tools)

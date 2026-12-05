@@ -22,6 +22,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .data import PropertyStore, _norm
 from .flow import PROMPTS, clean_name
+from .flow import QUESTION_START as _QUESTION_START
 from .state import Lead, Step, TurnAnalysis
 
 MAX_INPUT_CHARS = 1000
@@ -39,7 +40,9 @@ calling the TurnAnalysis tool.
 
 Rules:
 - Record only what the visitor actually says in their latest message. Never guess, infer or invent values.
-- Copy budget, postcode, phone and email exactly as the visitor wrote them.
+- Copy budget, postcode, phone and email exactly as the visitor wrote them, and only when they are the \
+visitor's own details. A figure or postcode inside a question is not one: "What fee would you charge on a \
+£500k sale?" has no budget_text, and "Is your head office at W1K 2PX?" has no postcode_text.
 - Use the bot's pending question to read short answers: "Sam" after "Can I get your name?" is a name; "yes" or \
 "no" answers the pending yes/no question; "1.2m" after "What is your budget?" is a budget.
 - intent: set "buy" or "sell" when the visitor says they want to buy or sell a home (including switching).
@@ -129,9 +132,6 @@ _RESALE = re.compile(r"\bre[\s-]?sales?\b|\bsecond[\s-]?hand\b|\bpre[\s-]?owned\
 _YES = re.compile(r"^\s*(yes|yeah|yep|yup|ya|sure|i do|correct|absolutely|of course|definitely|y)\b")
 _NO = re.compile(r"^\s*(no|nope|nah|not really|not yet|i don'?t|i do not|no thanks|that'?s all|nothing|"
                  r"that'?s it|all good|n)\b")
-_QUESTION_START = re.compile(
-    r"^\s*(what|when|where|who|which|how|why|do you|does|did|can you|could you|can i|could i|are you|are there|"
-    r"is there|is it|is the|is that|is this|tell me|what's|whats|any)\b")
 # "What about resale?" / "How about selling instead?" are requests, not questions.
 _REQUEST_Q = re.compile(r"^\s*(ok(ay)?,?\s*|so,?\s*|and\s*)?(what|how) about\b")
 _PROPERTY_Q = re.compile(r"\b(bed(room)?s?|bath(room)?s?|garden|parking|garage|price of|how much is|still available|"

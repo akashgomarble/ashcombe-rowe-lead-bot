@@ -1,6 +1,8 @@
 """API tests (offline: the bot falls back to the rule-based reader without an API key)."""
 
 import pytest
+
+pytest.importorskip("fastapi")   # needs the web extra: uv sync --extra web
 from fastapi.testclient import TestClient
 
 from leadbot import api

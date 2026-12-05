@@ -227,20 +227,28 @@ def _absorb(lead: Lead, a: TurnAnalysis, text: str, ctx: FlowContext, turn: _Tur
         if lead.specific is None or (lead.specific and lead.c_state is None and not lead.property_ref):
             lead.specific = False
 
+    # Budget / postcode: in a turn with a side question, only the non-question part of the
+    # message counts as the visitor's answer ("Is your office at W1K 2PX?" is not their
+    # postcode; "What fee on a £500k sale?" is not their budget).
+    said = statement_part(text) if (a.question or a.off_topic or a.manipulation) else text
+
+    def stated(span: str | None) -> str | None:
+        return span if span and span.lower() in said.lower() else None
+
     # Budget ------------------------------------------------------------------------
     if step not in (Step.E1, Step.E2):
         budget = None
-        looks_like_phone = _phone_in(text) is not None and not _mentions_money(text)
-        if (step in (Step.BUDGET, Step.C5_BUDGET) or _mentions_money(text)) and not looks_like_phone:
-            budget = parse_budget(text)
-        if budget is None and a.budget_text:
+        looks_like_phone = _phone_in(said) is not None and not _mentions_money(said)
+        if (step in (Step.BUDGET, Step.C5_BUDGET) or _mentions_money(said)) and not looks_like_phone and said:
+            budget = parse_budget(said)
+        if budget is None and stated(a.budget_text):
             budget = parse_budget(a.budget_text)
         if budget is not None:
             lead.budget = budget
 
     # Postcode ------------------------------------------------------------------------
     if step not in (Step.C1, Step.C_PICK, Step.E1, Step.E2) and not a.property_reference:
-        postcode = normalise_postcode(text) or normalise_postcode(a.postcode_text or "")
+        postcode = normalise_postcode(said) or normalise_postcode(stated(a.postcode_text) or "")
         if postcode and postcode != lead.postcode:
             lead.postcode = postcode
             lead.qualified = lead.qualified and lead.c_state == "available"
@@ -445,6 +453,24 @@ def _pick_candidate(text: str, candidates: list[str], store: PropertyStore) -> s
 
 
 _MONEY = re.compile(r"£|\bbudget\b|\bgbp\b|\bpounds?\b|\d\s*(k|m|mn|million|mil|grand|thousand)\b", re.I)
+
+
+QUESTION_START = re.compile(
+    r"^\s*(what|when|where|who|which|how|why|do you|does|did|can you|could you|can i|could i|are you|are there|"
+    r"is there|is it|is the|is that|is this|tell me|what's|whats|any)\b")
+
+
+def statement_part(text: str) -> str:
+    """The message minus its question sentences (used when the visitor also asked something)."""
+    kept: list[str] = []
+    for sentence in (s.strip() for s in re.split(r"(?<=[?.!])\s+", text)):
+        clauses = [c.strip() for c in sentence.split(",") if c.strip()]
+        if sentence.endswith("?") and len(clauses) == 1:
+            continue                       # "Is your office at W1K 2PX?"
+        # "1.2m, is that OK?" -> keep "1.2m"; drop the clauses that ask something.
+        kept += [c for i, c in enumerate(clauses) if not QUESTION_START.match(c.lower())
+                 and not (sentence.endswith("?") and i == len(clauses) - 1)]
+    return " ".join(kept)
 
 
 def _mentions_money(text: str) -> bool:

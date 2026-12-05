@@ -10,7 +10,7 @@ lane C**) while letting visitors type freely, ask side questions, and change the
 - **Framework:** LangGraph (graph + checkpointed state), LangChain tools
 - **LLM:** OpenAI `gpt-4.1-mini` (any provider via env vars: OpenAI, Gemini, Groq, OpenRouter, Ollama)
 - **FAQ RAG:** FAISS over `faq.csv`, OpenAI `text-embedding-3-small` (or Gemini / local sentence-transformers)
-- **Tests:** 92 pytest tests run offline in about 1 s; an eval script reports a pass rate over 20 messy scripted conversations
+- **Tests:** 96 pytest tests run offline in about 1 s; an eval script reports a pass rate over 20 messy scripted conversations
 - **Bonus items built:** lane C, FastAPI back end + Streamlit front end, Dockerfile + compose, per-turn
   tracing (latency, tokens, cost; optional Langfuse), evaluation script with pass rate
 
@@ -23,7 +23,7 @@ lane C**) while letting visitors type freely, ask side questions, and change the
 
 ```bash
 # 1. Install (Python 3.11+; uv recommended)
-uv sync                      # or: python -m venv .venv && pip install -e . pytest
+uv sync --extra web          # or: python -m venv .venv && pip install -e '.[web]' pytest
 
 # 2. Configure
 cp .env.example .env         # then set LLM_API_KEY (and LLM_PROVIDER / LLM_MODEL if not OpenAI)
@@ -33,7 +33,7 @@ uv run leadbot               # add --debug to see the lead state, NLU output and
 uv run leadbot --offline     # no API key needed: rule-based fallback (see "Graceful degradation")
 
 # 4. Tests, evaluation, transcripts
-uv run pytest -q
+uv run pytest -q            # API tests are skipped without the web extra
 uv run python evals/run_eval.py            # add --offline, -k "<name>", -v
 uv run python scripts/make_transcripts.py
 ```
@@ -178,7 +178,10 @@ LLM writes free text only for side-question answers, where it has to.
 **5. Graceful degradation.** If the provider fails (rate limit after SDK retries,
 outage, malformed output), that turn falls back to a rule-based NLU and template FAQ
 answers. The visitor still gets a correct reply, and the flow and rules are identical.
-The same fallback runs the test suite and `--offline` mode.
+If the embedding provider fails at start-up (bad or expired key), the FAQ index is
+built with offline hashing embeddings instead of crashing. With an expired OpenAI key
+the eval still passes 20/20, every turn marked as degraded. The same fallback runs the
+test suite and `--offline` mode.
 
 ### Retrieval choice per data source
 
@@ -257,6 +260,7 @@ visitors. It then reports a pass rate and writes `evals/results.json`.
 | Mode | Pass rate |
 |---|---|
 | Offline fallback (`--offline`) | 20/20 |
+| Provider failing (expired key, every turn falls back) | 20/20 |
 | OpenAI `gpt-4.1-mini` | _pending: live run in progress_ |
 
 ## Tests

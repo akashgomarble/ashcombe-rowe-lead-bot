@@ -250,3 +250,39 @@ def test_e3_new_property_request_starts_lane_c(bot):
 def test_reassist_no_says_goodbye(bot):
     replies, lead = chat(bot, "sell", "Bob", "GU1 3AD", "07700900123", "bob@example.com", "yes", "no, that's all")
     assert replies[-1] == GOODBYE and lead.step == Step.CLOSED
+
+
+# ------------------------------------------------- values inside side questions
+
+def test_postcode_inside_a_question_is_not_the_sellers_postcode(bot, leads):
+    replies, lead = chat(bot, "I want to sell", "Bob", "Is your head office at W1K 2PX?")
+    assert lead.postcode is None and lead.step == Step.D1 and not lead.close_code
+    assert replies[-1].endswith("What is your postcode?")
+    replies, lead = chat(bot, "I want to sell", "Bob", "Is your head office at W1K 2PX?", "GU1 3AD", thread="t2")
+    assert lead.postcode == "GU1 3AD" and lead.qualified
+
+
+def test_budget_inside_a_question_is_not_the_buyers_budget(bot):
+    replies, lead = chat(bot, "I want to buy", "Ann", "What fee would you charge on a £500k sale?", "no", "new-build")
+    assert lead.budget is None and lead.close_code is None
+    assert replies[-1].endswith("What is your budget?")
+
+
+def test_answer_with_a_trailing_question_still_counts(bot):
+    _, lead = chat(bot, "I want to buy", "Ann", "no", "new build", "£1.5m, is that enough?")
+    assert lead.budget == 1_500_000
+    _, lead = chat(bot, "I want to sell", "Bob", "GU1 3AD, do you cover it?", thread="t2")
+    assert lead.postcode == "GU1 3AD" and lead.qualified
+
+
+def test_broken_embedding_provider_degrades_instead_of_crashing(monkeypatch):
+    import leadbot.graph as graph
+    from leadbot.config import load_settings
+
+    def boom(_settings):
+        raise RuntimeError("401 expired key")
+    monkeypatch.setattr(graph, "build_embeddings", boom)
+    monkeypatch.setattr(graph, "build_chat_model", lambda s: None)   # rule-based NLU, no network
+    b = graph.build_bot(load_settings(), handoff=lambda lead: None)
+    replies, _ = chat(b, "What are your selling fees?")
+    assert "%" in replies[0] or "fee" in replies[0].lower()

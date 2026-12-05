@@ -102,8 +102,10 @@ class TurnAnalysis(BaseModel):
         "(e.g. 'The Old Rectory', 'Apartment 3, Aldermoor Place', 'AR-0012', 'the second one'). "
         "Copy the visitor's words.",
     )
-    budget_text: str | None = Field(None, description="The budget exactly as written, e.g. '£1.5m', '950k'.")
-    postcode_text: str | None = Field(None, description="A UK postcode exactly as written.")
+    budget_text: str | None = Field(
+        None, description="The visitor's own budget exactly as written, e.g. '£1.5m', '950k'. Not a figure inside a question.")
+    postcode_text: str | None = Field(
+        None, description="The visitor's own UK postcode exactly as written. Not a postcode inside a question.")
     phone_text: str | None = Field(None, description="A phone number exactly as written.")
     email_text: str | None = Field(None, description="An email address exactly as written.")
     affirmation: Literal["yes", "no"] | None = Field(
