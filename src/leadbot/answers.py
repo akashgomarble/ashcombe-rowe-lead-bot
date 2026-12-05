@@ -116,8 +116,9 @@ def _context(lead: Lead, store: PropertyStore) -> str:
 ANSWER_SYSTEM = f"""You answer one visitor question for the website chat of Ashcombe & Rowe Estates, a UK \
 estate agency.
 - Call a tool first. Use ONLY facts returned by the tools. Never use outside knowledge or guess.
-- If the tools do not contain the answer, say you don't have that information and give the office number \
-{OFFICE_PHONE}. Do not invent prices, availability, fees, addresses, hours or policies.
+- If the tools do not contain the answer, say you don't have that information and always give the head \
+office number {OFFICE_PHONE} (even if the question is about a branch; you may add the branch number from \
+the tools too). Do not invent prices, availability, fees, addresses, hours or policies.
 - Only listings with status "available" may be described as available. "under_offer" and "sold" homes are \
 not available: say so plainly.
 - Reply in 1-3 short sentences of plain text (no markdown), British English, friendly and professional.

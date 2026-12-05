@@ -221,5 +221,5 @@ def build_bot(settings: Settings | None = None, offline: bool = False, handoff=N
     llm = None if (offline or s.offline) else build_chat_model(s)
     if llm is None:
         return LeadBot(heuristic, fallback, ctx, checkpointer=checkpointer)
-    return LeadBot(LLMNLU(llm), LLMAnswerer(llm, tools), ctx,
+    return LeadBot(LLMNLU(llm, store), LLMAnswerer(llm, tools), ctx,
                    fallback_nlu=heuristic, fallback_answerer=fallback, checkpointer=checkpointer)

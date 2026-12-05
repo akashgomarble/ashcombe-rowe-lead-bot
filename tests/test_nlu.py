@@ -162,3 +162,24 @@ def test_message_text_handles_list_content():
     from leadbot.answers import message_text
     assert message_text([{"type": "text", "text": "Hello "}, "there"]) == "Hello there"
     assert message_text(None) == ""
+
+
+def test_llm_invented_question_on_a_request_is_dropped():
+    nlu = LLMNLU(FakeStructuredLLM([TurnAnalysis(intent="buy", question="What homes are available in London?",
+                                                 question_type="property")]), store)
+    a = nlu.analyse("Hi! I'm looking to buy a place in London", Lead(), "How may I help you?")
+    assert a.intent == "buy" and a.question is None
+
+
+def test_llm_availability_question_at_anything_else_starts_lane_c():
+    nlu = LLMNLU(FakeStructuredLLM([TurnAnalysis(question="Is Apartment 5 at Aldermoor Place available?",
+                                                 question_type="property")]), store)
+    lead = Lead(step=Step.E3, intent="buy", qualified=True)
+    a = nlu.analyse("Yes, is Apartment 5 at Aldermoor Place available too?", lead, "Anything else?")
+    assert a.question is None and "Aldermoor Place" in a.property_reference
+
+
+def test_llm_real_question_mid_flow_is_kept():
+    nlu = LLMNLU(FakeStructuredLLM([TurnAnalysis(question="Are you open on Sundays?", question_type="faq")]), store)
+    a = nlu.analyse("Before that, are you open on Sundays?", Lead(step=Step.POSTCODE_BUY, intent="buy"), "Postcode?")
+    assert a.question == "Are you open on Sundays?"

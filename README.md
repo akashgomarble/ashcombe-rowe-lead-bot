@@ -10,12 +10,12 @@ lane C**) while letting visitors type freely, ask side questions, and change the
 - **Framework:** LangGraph (graph + checkpointed state), LangChain tools
 - **LLM:** OpenAI `gpt-4.1-mini` (any provider via env vars: OpenAI, Gemini, Groq, OpenRouter, Ollama)
 - **FAQ RAG:** FAISS over `faq.csv`, OpenAI `text-embedding-3-small` (or Gemini / local sentence-transformers)
-- **Tests:** 121 pytest tests run offline in about 1 s; an eval script reports a pass rate over 20 messy scripted conversations
+- **Tests:** 124 pytest tests run offline in about 1 s; an eval script reports a pass rate over 20 messy scripted conversations
 - **Bonus items built:** lane C, FastAPI back end + Streamlit front end, Dockerfile + compose, per-turn
   tracing (latency, tokens, cost; optional Langfuse), evaluation script with pass rate
 
-> Target provider/model: **OpenAI `gpt-4.1-mini`** + **`text-embedding-3-small`** (the defaults).
-> Live-LLM eval results: _see [Evaluation](#evaluation)_.
+> Developed and tested with **OpenAI `gpt-4.1-mini`** + **`text-embedding-3-small`** (the defaults):
+> 20/20 eval scenarios pass live (3 consecutive runs). The transcripts in `transcripts/` are from the live model.
 
 ---
 
@@ -132,6 +132,10 @@ flowchart LR
    what is already known, and fills a `TurnAnalysis` schema: name, intent, category,
    budget/postcode/phone/email *as written*, property reference, yes/no, side question,
    off-topic, manipulation. It extracts; it does not decide or reply.
+   Two deterministic checks correct readings seen in live runs: a request with no question
+   in it ("I'm looking to buy a place in London") gets no side answer, and "Is <listing>
+   available?" at the start or after "anything else?" goes to lane C instead of being
+   answered as a side question.
 2. **answer_side_question** (only when needed). A small tool-calling agent answers from
    `search_faq` (RAG), `get_property` and `list_available_homes`, and is told to
    say "I don't have that information" and give 020 7946 0100 when the tools don't contain the answer.
@@ -232,7 +236,7 @@ never returns a 500. The same fallback runs the test suite and `--offline` mode.
 
 | Risk | Handled here |
 |---|---|
-| Wrong qualification (a lead the agency can't serve, or one it loses) | Rules are code, not prompts; 121 tests cover every diamond and closing message |
+| Wrong qualification (a lead the agency can't serve, or one it loses) | Rules are code, not prompts; 124 tests cover every diamond and closing message |
 | Prompt injection / jailbreaks ("ignore your rules", fake `SYSTEM:` lines) | The LLM can't change state except via validated slots; visitor text is fenced as data in prompts; manipulation is detected and politely declined; tools are read-only |
 | Hallucinated facts (fees, hours, availability) | Answers are tool-grounded with an explicit "not in data → 020 7946 0100" rule; under-offer and sold homes are never shown as available |
 | Hallucinated or corrupted lead data | `ground()` drops spans not present in the message; every value is re-parsed and validated |
@@ -270,7 +274,7 @@ anything fails.
 | Mode | Pass rate |
 |---|---|
 | Offline fallback (`--offline`) | 20/20 |
-| OpenAI `gpt-4.1-mini` | _pending: live run in progress_ |
+| OpenAI `gpt-4.1-mini` (live, no fallback allowed) | 20/20 (3 consecutive runs) |
 
 ## Tests
 
